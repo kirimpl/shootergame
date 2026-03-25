@@ -1,0 +1,2814 @@
+<!DOCTYPE html>
+<html lang="ru">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Space Cleaner</title>
+    <base href="/game/">
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+    <script type="module">
+        import kaboom from "https://unpkg.com/kaboom@3000.1.17/dist/kaboom.mjs";
+
+        // keep the native Event before kaboom touches it
+        const NativeEvent = window.Event;
+
+        kaboom({
+            width: 960,
+            height: 540,
+            background: [4, 17, 26],
+            letterbox: true,
+        });
+
+        window.Event = NativeEvent;
+
+        // load all visual assets up front
+        loadFont("ui", "./fonts/trebuc.ttf");
+        loadSprite("boss", "./sprites/btfly.png");
+        loadSprite("heart", "./sprites/perk/heart.png");
+        loadSprite("bomb", "./sprites/perk/bomb.png");
+        loadSprite("mine", "./sprites/trash/mine_1_01.png");
+        [
+            "player_b_l1",
+            "player_b_l2",
+            "player_b_m",
+            "player_b_r1",
+            "player_b_r2",
+        ].forEach((name) => loadSprite(name, `./sprites/Player/${name}.png`));
+
+        [
+            "enemy_1_b_l1",
+            "enemy_1_b_l2",
+            "enemy_1_b_m",
+            "enemy_1_b_r1",
+            "enemy_1_b_r2",
+            "enemy_1_g_l1",
+            "enemy_1_g_l2",
+            "enemy_1_g_m",
+            "enemy_1_g_r1",
+            "enemy_1_g_r2",
+            "enemy_1_r_l1",
+            "enemy_1_r_l2",
+            "enemy_1_r_m",
+            "enemy_1_r_r1",
+            "enemy_1_r_r2",
+        ].forEach((name) => loadSprite(name, `./sprites/Enemy/${name}.png`));
+
+        [
+            "explosion_1_01",
+            "explosion_1_02",
+            "explosion_1_03",
+            "explosion_1_04",
+            "explosion_1_05",
+            "explosion_1_06",
+            "explosion_1_07",
+            "explosion_1_08",
+            "explosion_1_09",
+            "explosion_1_10",
+            "explosion_1_11",
+        ].forEach((name) => loadSprite(name, `./sprites/Exploit/${name}.png`));
+
+        // keep the main game data in one place
+        // local storage keys for settings and profile cache
+        const SETTINGS_KEY = "kaboom-shooter-settings";
+        const PROFILE_KEY = "space-cleaner-profile";
+        // switch api origin automatically between local and hosted runs
+        const API_BASE = window.location.protocol === "file:"
+            ? "http://127.0.0.1:8000/api"
+            : `${window.location.origin}/api`;
+        // upgrade metadata for the shop and stat scaling
+        const UPGRADE_DEFS = {
+            damage: { label: "Урон", max: 5, baseCost: 60, description: "+1 урона за уровень" },
+            fire_rate: { label: "Темп огня", max: 5, baseCost: 55, description: "меньше пауза между выстрелами" },
+            spread: { label: "Разброс", max: 3, baseCost: 90, description: "больше лучей за выстрел" },
+            hull: { label: "Корпус", max: 3, baseCost: 80, description: "+1 сердце за уровень" },
+        };
+        // actions that can be rebound by the player
+        const ACTIONS = [
+            { id: "moveLeft", label: "Движение влево" },
+            { id: "moveRight", label: "Движение вправо" },
+            { id: "shoot", label: "Выстрел" },
+        ];
+        // frame groups for the player ship animation
+        const playerFrames = {
+            left: ["player_b_l1", "player_b_l2"],
+            mid: ["player_b_m"],
+            right: ["player_b_r1", "player_b_r2"],
+        };
+        // frame groups for each enemy color
+        const enemyFrames = {
+            blue: {
+                left: ["enemy_1_b_l1", "enemy_1_b_l2"],
+                mid: ["enemy_1_b_m"],
+                right: ["enemy_1_b_r1", "enemy_1_b_r2"],
+            },
+            green: {
+                left: ["enemy_1_g_l1", "enemy_1_g_l2"],
+                mid: ["enemy_1_g_m"],
+                right: ["enemy_1_g_r1", "enemy_1_g_r2"],
+            },
+            red: {
+                left: ["enemy_1_r_l1", "enemy_1_r_l2"],
+                mid: ["enemy_1_r_m"],
+                right: ["enemy_1_r_r1", "enemy_1_r_r2"],
+            },
+        };
+        // reusable enemy behavior presets
+        const enemyArchetypes = {
+            blue: {
+                sprite: "enemy_1_b_m",
+                speed: [45, 85],
+                shootDelay: [0.95, 1.55],
+                moveDelay: [0.9, 1.45],
+                behavior: "turret",
+                bulletSpeed: 320,
+                bulletColor: [116, 212, 255],
+            },
+            green: {
+                sprite: "enemy_1_g_m",
+                speed: [80, 150],
+                shootDelay: [1.15, 1.85],
+                moveDelay: [0.3, 0.8],
+                behavior: "runner",
+                bulletSpeed: 250,
+                bulletColor: [110, 255, 156],
+            },
+            red: {
+                sprite: "enemy_1_r_m",
+                speed: [60, 115],
+                shootDelay: [1, 1.65],
+                moveDelay: [0.45, 1.05],
+                behavior: "balanced",
+                bulletSpeed: 290,
+                bulletColor: [255, 118, 118],
+            },
+        };
+        // frame order for explosion playback
+        const explosionFrames = [
+            "explosion_1_01",
+            "explosion_1_02",
+            "explosion_1_03",
+            "explosion_1_04",
+            "explosion_1_05",
+            "explosion_1_06",
+            "explosion_1_07",
+            "explosion_1_08",
+            "explosion_1_09",
+            "explosion_1_10",
+            "explosion_1_11",
+        ];
+        // base stage pacing before act modifiers kick in
+        const baseStageConfigs = [
+            { enemyRange: [2, 4], mineChance: 0, enemyDelay: [1.05, 1.45] },
+            { enemyRange: [3, 5], mineChance: 0.08, enemyDelay: [0.9, 1.25] },
+            { enemyRange: [4, 6], mineChance: 0.11, enemyDelay: [0.72, 1.02] },
+            { enemyRange: [6, 8], mineChance: 0.15, enemyDelay: [0.58, 0.9] },
+            { enemyRange: [7, 10], mineChance: 0.18, enemyDelay: [0.52, 0.84] },
+        ];
+        // act-by-act difficulty scaling
+        const actConfigs = Array.from({ length: 10 }, (_, index) => ({
+            act: index + 1,
+            enemyHealth: 5 + Math.floor(index / 2),
+            enemySpeedMult: 1 + index * 0.06,
+            enemyShootMult: Math.max(0.55, 1 - index * 0.045),
+            enemyBulletSpeedMult: 1 + index * 0.035,
+            enemyCountBonus: Math.floor(index / 3),
+            mineChanceBonus: index === 0 ? 0 : Math.min(0.14, index * 0.015),
+            rewardBonus: index * 20,
+            attackTier: index < 3 ? 1 : index < 7 ? 2 : 3,
+        }));
+        // fallback settings for a fresh player
+        const defaultSettings = {
+            musicVolume: 0.35,
+            keyBindings: {
+                moveLeft: "left",
+                moveRight: "right",
+                shoot: "space",
+            },
+        };
+
+        // hydrate the saved settings from local storage
+        const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "null");
+        const settings = {
+            musicVolume: saved?.musicVolume ?? defaultSettings.musicVolume,
+            keyBindings: {
+                ...defaultSettings.keyBindings,
+                ...(saved?.keyBindings ?? {}),
+            },
+        };
+
+        // shared runtime state for ui, profile, and gameplay
+        const state = {
+            scene: "loading",
+            authIndex: 0,
+            menuIndex: 0,
+            settingsIndex: 0,
+            controlsIndex: 0,
+            actIndex: 0,
+            upgradeIndex: 0,
+            leaderboardIndex: 0,
+            waitingForKey: null,
+            score: 0,
+            stage: 1,
+            stageEnemiesLeft: 0,
+            phase: "normal",
+            playerLives: 3,
+            bossHealth: 200,
+            bossMaxHealth: 200,
+            objective: 100,
+            trashCount: 0,
+            bullets: 0,
+            enemyBullets: 0,
+            player: { x: 0, y: 0 },
+            boss: { x: 0, y: 0, active: false },
+            warning: false,
+            tutorialPaused: false,
+            lastResult: "",
+            currentAct: 1,
+            profileReady: false,
+            backendOffline: false,
+            profileName: "",
+            profileEmail: "",
+            credits: 0,
+            unlockedAct: 1,
+            selectedAct: 1,
+            upgrades: {
+                damage: 0,
+                fire_rate: 0,
+                spread: 0,
+                hull: 0,
+            },
+            leaderboardAct: 1,
+            seenTutorials: [],
+        };
+
+        // restore the cached profile before the backend refresh
+        let cachedProfile = JSON.parse(localStorage.getItem(PROFILE_KEY) || "null") || {};
+        if (cachedProfile?.name) {
+            state.profileName = cachedProfile.name;
+        }
+        if (cachedProfile?.email) {
+            state.profileEmail = cachedProfile.email;
+        }
+        if (cachedProfile?.selectedAct) {
+            state.selectedAct = cachedProfile.selectedAct;
+            state.leaderboardAct = cachedProfile.selectedAct;
+        }
+        if (cachedProfile?.unlockedAct) {
+            state.unlockedAct = cachedProfile.unlockedAct;
+        }
+        if (cachedProfile?.credits) {
+            state.credits = cachedProfile.credits;
+        }
+        if (cachedProfile?.upgrades) {
+            state.upgrades = {
+                ...state.upgrades,
+                ...cachedProfile.upgrades,
+            };
+        }
+        if (Array.isArray(cachedProfile?.seenTutorials)) {
+            state.seenTutorials = [...new Set(cachedProfile.seenTutorials)];
+        }
+
+        // keep runtime-only state outside the saved settings
+        let audio = null;
+        let rebindListener = null;
+        const activeBindings = new Set();
+        const pressedBindings = new Set();
+
+        // save and normalize player settings
+        function saveSettings() {
+            localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+        }
+
+        function saveProfileCache(extra = {}) {
+            localStorage.setItem(PROFILE_KEY, JSON.stringify({
+                token: cachedProfile?.token ?? extra.token ?? null,
+                name: state.profileName,
+                email: state.profileEmail,
+                selectedAct: state.selectedAct,
+                unlockedAct: state.unlockedAct,
+                credits: state.credits,
+                upgrades: state.upgrades,
+                seenTutorials: state.seenTutorials,
+                ...extra,
+            }));
+        }
+
+        function clearProfileCache() {
+            cachedProfile = {};
+            localStorage.removeItem(PROFILE_KEY);
+            state.profileReady = false;
+            state.backendOffline = false;
+            state.profileName = "";
+            state.profileEmail = "";
+            state.credits = 0;
+            state.unlockedAct = 1;
+            state.selectedAct = 1;
+            state.leaderboardAct = 1;
+            state.seenTutorials = [];
+            state.upgrades = {
+                damage: 0,
+                fire_rate: 0,
+                spread: 0,
+                hull: 0,
+            };
+        }
+
+        function setSeenTutorials(list) {
+            state.seenTutorials = [...new Set(Array.isArray(list) ? list : [])];
+        }
+
+        function clamp01(value) {
+            return Math.max(0, Math.min(1, value));
+        }
+
+        function formatDuration(ms) {
+            const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+            const minutes = Math.floor(totalSeconds / 60);
+            const seconds = String(totalSeconds % 60).padStart(2, "0");
+            return `${minutes}:${seconds}`;
+        }
+
+        function getUpgradeCost(code, level) {
+            const config = UPGRADE_DEFS[code];
+            if (!config) return Infinity;
+            return config.baseCost * (level + 1);
+        }
+
+        function getActConfig(act) {
+            return actConfigs[Math.max(0, Math.min(actConfigs.length - 1, act - 1))];
+        }
+
+        function getPlayerShotPattern() {
+            const level = state.upgrades.spread ?? 0;
+            if (level <= 0) return [-15, 15];
+            if (level === 1) return [-22, 0, 22];
+            if (level === 2) return [-28, -8, 8, 28];
+            return [-34, -17, 0, 17, 34];
+        }
+
+        function getPlayerMaxLives() {
+            return 3 + (state.upgrades.hull ?? 0);
+        }
+
+        function getPlayerDamage() {
+            return 3 + (state.upgrades.damage ?? 0);
+        }
+
+        function getPlayerCooldown() {
+            return Math.max(0.08, 0.18 - (state.upgrades.fire_rate ?? 0) * 0.02);
+        }
+
+        async function apiJson(path, options = {}) {
+            const response = await fetch(`${API_BASE}${path}`, {
+                headers: {
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "X-Requested-With": "XMLHttpRequest",
+                    ...(options.headers ?? {}),
+                },
+                ...options,
+            });
+
+            const text = await response.text();
+            const data = text ? JSON.parse(text) : null;
+
+            if (!response.ok) {
+                throw new Error(data?.message || `API ${response.status}`);
+            }
+
+            return data;
+        }
+
+        function applyProfilePayload(payload) {
+            state.profileReady = true;
+            state.backendOffline = false;
+            state.profileName = payload.player.name;
+            state.profileEmail = payload.player.email ?? "";
+            state.credits = payload.save.credits;
+            state.unlockedAct = payload.save.unlocked_act;
+            state.selectedAct = payload.save.selected_act;
+            state.leaderboardAct = Math.min(state.unlockedAct, Math.max(1, state.leaderboardAct || payload.save.selected_act));
+            setSeenTutorials(payload.save.tutorial_seen ?? []);
+            state.upgrades = {
+                ...state.upgrades,
+                ...payload.upgrades,
+            };
+            cachedProfile.token = payload.player.token;
+            cachedProfile.name = payload.player.name;
+            cachedProfile.email = payload.player.email ?? "";
+            saveProfileCache({
+                token: payload.player.token,
+                name: payload.player.name,
+                email: payload.player.email ?? "",
+                selectedAct: state.selectedAct,
+                unlockedAct: state.unlockedAct,
+                credits: state.credits,
+                upgrades: state.upgrades,
+                seenTutorials: state.seenTutorials,
+            });
+        }
+
+        async function registerAccount() {
+            const name = (window.prompt("Введите имя игрока", state.profileName || "") || "").trim();
+            if (!name) return false;
+            const email = (window.prompt("Введите email", state.profileEmail || "") || "").trim().toLowerCase();
+            if (!email) return false;
+            const password = window.prompt("Придумайте пароль (минимум 6 символов)", "") || "";
+            if (!password) return false;
+            const passwordConfirmation = window.prompt("Повторите пароль", "") || "";
+            if (!passwordConfirmation) return false;
+
+            const payload = await apiJson("/auth/register", {
+                method: "POST",
+                body: JSON.stringify({
+                    name,
+                    email,
+                    password,
+                    password_confirmation: passwordConfirmation,
+                }),
+            });
+            applyProfilePayload(payload);
+            return true;
+        }
+
+        async function loginAccount() {
+            const email = (window.prompt("Email", state.profileEmail || "") || "").trim().toLowerCase();
+            if (!email) return false;
+            const password = window.prompt("Пароль", "") || "";
+            if (!password) return false;
+
+            const payload = await apiJson("/auth/login", {
+                method: "POST",
+                body: JSON.stringify({
+                    email,
+                    password,
+                }),
+            });
+            applyProfilePayload(payload);
+            return true;
+        }
+
+        async function logoutAccount() {
+            try {
+                if (cachedProfile?.token) {
+                    await apiJson(`/auth/logout/${cachedProfile.token}`, {
+                        method: "POST",
+                    });
+                }
+            } catch (_) {
+                // local cleanup is enough even if the request fails
+            }
+
+            clearProfileCache();
+            go("auth");
+        }
+
+        async function refreshProfile() {
+            if (!cachedProfile?.token) return;
+
+            try {
+                const payload = await apiJson(`/profile/${cachedProfile.token}`);
+                applyProfilePayload(payload);
+            } catch (_) {
+                state.backendOffline = true;
+            }
+        }
+
+        async function persistTutorialSeen(key) {
+            if (!key) return;
+            if (!state.seenTutorials.includes(key)) {
+                setSeenTutorials([...state.seenTutorials, key]);
+                saveProfileCache();
+            }
+            if (state.backendOffline || !cachedProfile?.token) return;
+
+            try {
+                const payload = await apiJson(`/progress/${cachedProfile.token}/tutorial-seen`, {
+                    method: "POST",
+                    body: JSON.stringify({ key }),
+                });
+                setSeenTutorials(payload.tutorial_seen ?? state.seenTutorials);
+                saveProfileCache();
+            } catch (_) {
+                // keep local state if the backend call fails
+            }
+        }
+
+        async function buyUpgrade(code) {
+            if (state.backendOffline || !cachedProfile?.token) return false;
+
+            const payload = await apiJson(`/progress/${cachedProfile.token}/buy-upgrade`, {
+                method: "POST",
+                body: JSON.stringify({ code }),
+            });
+
+            applyProfilePayload(payload);
+            return true;
+        }
+
+        async function selectAct(act) {
+            state.selectedAct = act;
+            state.leaderboardAct = act;
+            saveProfileCache();
+
+            if (state.backendOffline || !cachedProfile?.token) return true;
+
+            const payload = await apiJson(`/progress/${cachedProfile.token}/select-act`, {
+                method: "POST",
+                body: JSON.stringify({ act }),
+            });
+
+            applyProfilePayload(payload);
+            return true;
+        }
+
+        async function submitActCompletion(act, clearTimeMs, score) {
+            if (state.backendOffline || !cachedProfile?.token) {
+                state.credits += (act * 40) + Math.round(score * 0.35);
+                state.unlockedAct = Math.min(10, Math.max(state.unlockedAct, act + 1));
+                state.selectedAct = Math.min(state.unlockedAct, act + 1);
+                saveProfileCache();
+                return { credits_awarded: 0, profile: null };
+            }
+
+            const result = await apiJson(`/progress/${cachedProfile.token}/complete-act`, {
+                method: "POST",
+                body: JSON.stringify({
+                    act,
+                    clear_time_ms: clearTimeMs,
+                    score,
+                }),
+            });
+
+            applyProfilePayload(result.profile);
+            return result;
+        }
+
+        async function fetchLeaderboard(act) {
+            try {
+                const data = await apiJson(`/leaderboard?act=${act}&limit=10`);
+                return data.items ?? [];
+            } catch (_) {
+                return [];
+            }
+        }
+
+        function normalizeBinding(binding) {
+            if (!binding) return "";
+            const value = String(binding).trim().toLowerCase();
+            if (!value) return "";
+            if (value === " ") return "space";
+            if (value === "esc") return "escape";
+            if (value === "control") return "ctrl";
+            if (value.startsWith("arrow")) return value.slice(5);
+            if (value.startsWith("key:") || value.startsWith("digit:")) return value;
+            if (/^key[a-z]$/.test(value)) return `key:${value.slice(3)}`;
+            if (/^digit[0-9]$/.test(value)) return `digit:${value.slice(5)}`;
+            if (/^[a-z]$/.test(value)) return `key:${value}`;
+            if (/^[0-9]$/.test(value)) return `digit:${value}`;
+            return value;
+        }
+
+        function codeToBinding(code) {
+            if (!code) return "";
+            if (code === "Space") return "space";
+            if (code === "Enter") return "enter";
+            if (code === "Escape") return "escape";
+            if (code === "ShiftLeft" || code === "ShiftRight") return "shift";
+            if (code === "ControlLeft" || code === "ControlRight") return "ctrl";
+            if (code.startsWith("Arrow")) return code.slice(5).toLowerCase();
+            if (code.startsWith("Key")) return `key:${code.slice(3).toLowerCase()}`;
+            if (code.startsWith("Digit")) return `digit:${code.slice(5)}`;
+            return "";
+        }
+
+        function keyToLabel(key) {
+            const binding = normalizeBinding(key);
+            const labels = {
+                left: "Стрелка влево",
+                right: "Стрелка вправо",
+                up: "Стрелка вверх",
+                down: "Стрелка вниз",
+                space: "Пробел",
+                enter: "Enter",
+                escape: "Esc",
+                shift: "Shift",
+                ctrl: "Ctrl",
+            };
+            if (labels[binding]) return labels[binding];
+            if (binding.startsWith("key:")) return binding.slice(4).toUpperCase();
+            if (binding.startsWith("digit:")) return binding.slice(6);
+            return binding.toUpperCase();
+        }
+
+        function eventToBinding(event) {
+            return codeToBinding(event.code) || normalizeBinding(event.key);
+        }
+
+        function isBindingDown(binding) {
+            return activeBindings.has(normalizeBinding(binding));
+        }
+
+        function consumeBindingPress(binding) {
+            const normalized = normalizeBinding(binding);
+            if (!pressedBindings.has(normalized)) return false;
+            pressedBindings.delete(normalized);
+            return true;
+        }
+
+        function resetBindingInput() {
+            activeBindings.clear();
+            pressedBindings.clear();
+        }
+
+        Object.keys(settings.keyBindings).forEach((actionId) => {
+            settings.keyBindings[actionId] = normalizeBinding(settings.keyBindings[actionId]);
+        });
+        saveSettings();
+
+        // track physical keys so bindings work in any layout
+        window.addEventListener("keydown", (event) => {
+            const binding = eventToBinding(event);
+            if (!binding) return;
+            if (!activeBindings.has(binding) && !event.repeat) {
+                pressedBindings.add(binding);
+            }
+            activeBindings.add(binding);
+        });
+
+        window.addEventListener("keyup", (event) => {
+            const binding = eventToBinding(event);
+            if (!binding) return;
+            activeBindings.delete(binding);
+            pressedBindings.delete(binding);
+        });
+
+        window.addEventListener("blur", () => {
+            resetBindingInput();
+        });
+
+        function clearRebindListener() {
+            if (!rebindListener) return;
+            window.removeEventListener("keydown", rebindListener, true);
+            rebindListener = null;
+        }
+
+        function setRebindListener(handler) {
+            clearRebindListener();
+            rebindListener = handler;
+            window.addEventListener("keydown", rebindListener, true);
+        }
+
+        // build the music player and sound effects
+        function ensureAudio() {
+            if (audio) {
+                audio.master.gain.value = settings.musicVolume;
+                audio.updateMusicVolume();
+                return audio;
+            }
+
+            const AudioContextRef = window.AudioContext || window.webkitAudioContext;
+            if (!AudioContextRef) return null;
+
+            const ctx = new AudioContextRef();
+            const master = ctx.createGain();
+            master.gain.value = settings.musicVolume;
+            master.connect(ctx.destination);
+
+            const musicTracks = {
+                main: new Audio("./sounds/main.mp3"),
+                boss: new Audio("./sounds/bossfight.mp3"),
+            };
+            Object.values(musicTracks).forEach((track) => {
+                track.loop = true;
+                track.preload = "auto";
+                track.volume = settings.musicVolume;
+            });
+            let currentMusic = "main";
+
+            function updateMusicVolume() {
+                Object.values(musicTracks).forEach((track) => {
+                    track.volume = settings.musicVolume;
+                });
+            }
+
+            function syncMusicPlayback() {
+                Object.entries(musicTracks).forEach(([name, track]) => {
+                    if (name === currentMusic) {
+                        track.play().catch(() => { });
+                    } else {
+                        track.pause();
+                    }
+                });
+            }
+
+            audio = {
+                ctx,
+                master,
+                updateMusicVolume,
+                playPulse(freqA, freqB, duration, type = "sawtooth", gainAmount = 0.2) {
+                    if (ctx.state !== "running") return;
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = type;
+                    osc.frequency.setValueAtTime(freqA, ctx.currentTime);
+                    osc.frequency.linearRampToValueAtTime(freqB, ctx.currentTime + duration / 1000);
+                    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(gainAmount, ctx.currentTime + 0.03);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + duration / 1000);
+                    osc.connect(gain);
+                    gain.connect(master);
+                    osc.start();
+                    osc.stop(ctx.currentTime + duration / 1000 + 0.05);
+                },
+                playNoise(duration = 180, gainAmount = 0.14, filterFreq = 900, type = "bandpass") {
+                    if (ctx.state !== "running") return;
+                    const bufferSize = Math.max(1, Math.floor(ctx.sampleRate * (duration / 1000)));
+                    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+                    const channel = buffer.getChannelData(0);
+                    for (let i = 0; i < bufferSize; i += 1) {
+                        channel[i] = Math.random() * 2 - 1;
+                    }
+                    const source = ctx.createBufferSource();
+                    const filter = ctx.createBiquadFilter();
+                    const gain = ctx.createGain();
+                    source.buffer = buffer;
+                    filter.type = type;
+                    filter.frequency.setValueAtTime(filterFreq, ctx.currentTime);
+                    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(gainAmount, ctx.currentTime + 0.02);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + duration / 1000);
+                    source.connect(filter);
+                    filter.connect(gain);
+                    gain.connect(master);
+                    source.start();
+                    source.stop(ctx.currentTime + duration / 1000 + 0.04);
+                },
+                async resume() {
+                    if (ctx.state === "suspended") {
+                        await ctx.resume();
+                    }
+                    syncMusicPlayback();
+                },
+                setVolume(value) {
+                    master.gain.setTargetAtTime(value, ctx.currentTime, 0.05);
+                    updateMusicVolume();
+                },
+                setMusicTrack(name) {
+                    currentMusic = name === "boss" ? "boss" : "main";
+                    syncMusicPlayback();
+                },
+            };
+
+            return audio;
+        }
+
+        function activateAudio() {
+            const controller = ensureAudio();
+            controller?.resume().catch(() => { });
+            controller?.setVolume(settings.musicVolume);
+        }
+
+        function setSceneMusic(trackName = "main") {
+            const controller = ensureAudio();
+            controller?.setMusicTrack(trackName);
+        }
+
+        function playSiren() {
+            const controller = ensureAudio();
+            controller?.resume().catch(() => { });
+            if (!controller) return;
+            for (let i = 0; i < 6; i += 1) {
+                wait(i * 0.38, () => controller.playPulse(420, 820, 320, "sawtooth", 0.22));
+            }
+        }
+
+        function playBossShot() {
+            const controller = ensureAudio();
+            controller?.resume().catch(() => { });
+            controller?.playPulse(180, 120, 180, "square", 0.1);
+        }
+
+        function playPlayerShot() {
+            const controller = ensureAudio();
+            controller?.resume().catch(() => { });
+            controller?.playPulse(980, 420, 90, "square", 0.05);
+            controller?.playPulse(760, 260, 70, "triangle", 0.035);
+        }
+
+        function playEnemyShot() {
+            const controller = ensureAudio();
+            controller?.resume().catch(() => { });
+            controller?.playPulse(420, 240, 110, "sawtooth", 0.045);
+        }
+
+        function playExplosionSound(scale = 1) {
+            const controller = ensureAudio();
+            controller?.resume().catch(() => { });
+            controller?.playNoise(170 * scale, 0.12 * scale, 520, "lowpass");
+            controller?.playPulse(180, 70, 220 * scale, "triangle", 0.07 * scale);
+        }
+
+        function playBombTick() {
+            const controller = ensureAudio();
+            controller?.resume().catch(() => { });
+            controller?.playPulse(1180, 980, 60, "square", 0.035);
+        }
+
+        function playPlayerHit() {
+            const controller = ensureAudio();
+            controller?.resume().catch(() => { });
+            controller?.playNoise(120, 0.08, 700, "bandpass");
+            controller?.playPulse(260, 120, 140, "sawtooth", 0.06);
+        }
+
+        function playHeal() {
+            const controller = ensureAudio();
+            controller?.resume().catch(() => { });
+            controller?.playPulse(520, 780, 120, "triangle", 0.05);
+            wait(0.08, () => controller?.playPulse(780, 1040, 140, "triangle", 0.04));
+        }
+
+        function playPhaseShift() {
+            const controller = ensureAudio();
+            controller?.resume().catch(() => { });
+            controller?.playNoise(260, 0.06, 420, "lowpass");
+            controller?.playPulse(220, 540, 260, "sawtooth", 0.08);
+        }
+
+        // shared helpers for menus and hud
+        function addTextNode(value, x, y, options = {}) {
+            return add([
+                text(value, {
+                    size: options.size ?? 24,
+                    width: options.width,
+                    align: options.align,
+                    font: "ui",
+                }),
+                pos(x, y),
+                anchor(options.anchor ?? "center"),
+                color(...(options.color ?? [223, 244, 255])),
+                fixed(),
+            ]);
+        }
+
+        function addBackdrop(title, subtitle = "") {
+            add([rect(width(), height()), pos(0, 0), color(4, 17, 26), fixed()]);
+            for (let i = 0; i < 56; i += 1) {
+                add([
+                    circle(rand(1, 3)),
+                    pos(rand(0, width()), rand(0, height())),
+                    color(255, 255, 255),
+                    opacity(rand(0.18, 0.85)),
+                    fixed(),
+                ]);
+            }
+
+            add([
+                rect(720, 404, { radius: 28 }),
+                pos(120, 68),
+                color(11, 33, 48),
+                opacity(0.9),
+                outline(4, rgb(105, 214, 255)),
+                fixed(),
+            ]);
+
+            addTextNode(title, center().x, 118, { size: 34, color: [255, 247, 200] });
+            if (subtitle) {
+                addTextNode(subtitle, center().x, 158, {
+                    size: 18,
+                    color: [166, 223, 255],
+                    width: 660,
+                    align: "center",
+                });
+            }
+        }
+
+        function createMenuButton(label, x, y, widthValue, onClick, options = {}) {
+            const heightValue = options.height ?? 52;
+            const labelSize = options.labelSize ?? 22;
+            const box = add([
+                rect(widthValue, heightValue, { radius: 16 }),
+                pos(x, y),
+                color(52, 120, 190),
+                outline(4, rgb(255, 247, 200)),
+                area(),
+                fixed(),
+            ]);
+            const labelNode = addTextNode(label, x + widthValue / 2, y + heightValue / 2, {
+                size: labelSize,
+                color: [17, 24, 39],
+            });
+
+            box.onClick(() => {
+                activateAudio();
+                onClick();
+            });
+            box.onHover(() => setCursor("pointer"));
+            box.onHoverEnd(() => setCursor("default"));
+
+            return {
+                box,
+                labelNode,
+                onClick,
+                setSelected(selected) {
+                    box.color = selected ? rgb(255, 196, 84) : rgb(52, 120, 190);
+                },
+            };
+        }
+
+        function bindMenuKeys(items, getIndex, setIndex) {
+            onKeyPress("up", () => {
+                if (state.waitingForKey) return;
+                setIndex((getIndex() - 1 + items.length) % items.length);
+            });
+            onKeyPress("down", () => {
+                if (state.waitingForKey) return;
+                setIndex((getIndex() + 1) % items.length);
+            });
+            onKeyPress("enter", () => {
+                if (state.waitingForKey) return;
+                items[getIndex()].onClick();
+            });
+        }
+
+        function updateSelection(items, index) {
+            items.forEach((item, itemIndex) => item.setSelected(itemIndex === index));
+        }
+
+        function createSlider(x, y, widthValue, getValue, onChange) {
+            const frame = add([
+                rect(widthValue + 28, 54, { radius: 18 }),
+                pos(x - 14, y - 22),
+                color(20, 53, 76),
+                opacity(0.45),
+                outline(3, rgb(77, 129, 171)),
+                fixed(),
+            ]);
+            const track = add([
+                rect(widthValue, 10, { radius: 5 }),
+                pos(x, y),
+                color(55, 93, 118),
+                area(),
+                fixed(),
+            ]);
+            const fill = add([
+                rect(Math.max(6, widthValue * getValue()), 10, { radius: 5 }),
+                pos(x, y),
+                color(255, 196, 84),
+                fixed(),
+            ]);
+            const knob = add([
+                circle(14),
+                pos(x + widthValue * getValue(), y + 5),
+                color(255, 247, 200),
+                outline(3, rgb(41, 85, 123)),
+                area(),
+                fixed(),
+            ]);
+            let dragging = false;
+
+            function renderValue(value) {
+                fill.width = Math.max(6, widthValue * value);
+                knob.pos.x = x + widthValue * value;
+            }
+
+            function setFromMouse() {
+                const value = clamp01((mousePos().x - x) / widthValue);
+                onChange(value);
+                renderValue(value);
+            }
+
+            onMousePress(() => {
+                if (track.isHovering() || knob.isHovering()) {
+                    activateAudio();
+                    dragging = true;
+                    setFromMouse();
+                }
+            });
+            onMouseRelease(() => {
+                dragging = false;
+            });
+            onUpdate(() => {
+                if (dragging) setFromMouse();
+            });
+            track.onHover(() => setCursor("pointer"));
+            track.onHoverEnd(() => setCursor("default"));
+            knob.onHover(() => setCursor("pointer"));
+            knob.onHoverEnd(() => setCursor("default"));
+
+            return {
+                onClick() { },
+                renderValue,
+                setSelected(selected) {
+                    frame.color = selected ? rgb(62, 102, 138) : rgb(20, 53, 76);
+                    frame.opacity = selected ? 0.85 : 0.45;
+                },
+            };
+        }
+
+        function setDirectionalFrame(entity, frames, direction, frameIndex) {
+            const list = direction < -0.1 ? frames.left : direction > 0.1 ? frames.right : frames.mid;
+            entity.use(sprite(list[frameIndex % list.length]));
+        }
+
+        // auth scene
+        scene("auth", () => {
+            clearRebindListener();
+            resetBindingInput();
+            state.scene = "auth";
+            state.authIndex = 0;
+            setCursor("default");
+            setSceneMusic("main");
+            addBackdrop("Аккаунт", "Войди или зарегистрируйся, чтобы сохранить прогресс и видеть подсказки только один раз.");
+
+            const infoText = addTextNode(
+                state.backendOffline
+                    ? "Сервер сейчас недоступен. Проверь backend и попробуй снова."
+                    : "Регистрация создаёт постоянный профиль. Вход возвращает твой прогресс, прокачку и уже просмотренные подсказки.",
+                center().x,
+                212,
+                {
+                    size: 18,
+                    color: [171, 224, 255],
+                    width: 650,
+                    align: "center",
+                }
+            );
+
+            const buttons = [
+                createMenuButton("Войти", 340, 264, 280, async () => {
+                    try {
+                        const ok = await loginAccount();
+                        if (ok) go("menu");
+                    } catch (error) {
+                        infoText.text = error.message || "Не удалось войти.";
+                    }
+                }),
+                createMenuButton("Регистрация", 340, 326, 280, async () => {
+                    try {
+                        const ok = await registerAccount();
+                        if (ok) go("menu");
+                    } catch (error) {
+                        infoText.text = error.message || "Не удалось зарегистрироваться.";
+                    }
+                }),
+                createMenuButton("Выход", 340, 388, 280, () => go("exit")),
+            ];
+
+            updateSelection(buttons, state.authIndex);
+            bindMenuKeys(buttons, () => state.authIndex, (index) => {
+                state.authIndex = index;
+                updateSelection(buttons, index);
+            });
+        });
+
+        // main menu scene
+        scene("menu", () => {
+            clearRebindListener();
+            resetBindingInput();
+            state.scene = "menu";
+            state.menuIndex = 0;
+            state.waitingForKey = null;
+            setCursor("default");
+            setSceneMusic("main");
+            addBackdrop("SPACE CLEANER", "Проходи акты, улучшай корабль и поднимайся в таблице лидеров.");
+
+            const buttons = [
+                createMenuButton("Играть", 340, 202, 280, () => go("acts"), { height: 46, labelSize: 20 }),
+                createMenuButton("Прокачка", 340, 252, 280, () => go("upgrades"), { height: 46, labelSize: 20 }),
+                createMenuButton("Лидерборд", 340, 302, 280, () => go("leaderboard"), { height: 46, labelSize: 20 }),
+                createMenuButton("Настройки", 340, 352, 280, () => go("settings"), { height: 46, labelSize: 20 }),
+                createMenuButton("Выход", 340, 402, 280, () => go("exit"), { height: 46, labelSize: 20 }),
+            ];
+
+            updateSelection(buttons, state.menuIndex);
+            bindMenuKeys(buttons, () => state.menuIndex, (index) => {
+                state.menuIndex = index;
+                updateSelection(buttons, index);
+            });
+
+            addTextNode(`Игрок: ${state.profileName || "Pilot"} | Кредиты: ${state.credits} | Открыт акт: ${state.unlockedAct}/10 | Выбранный акт: ${state.selectedAct}`, center().x, 188, {
+                size: 15,
+                color: [184, 227, 255],
+                width: 690,
+                align: "center",
+            });
+            addTextNode(`Клавиши: ${keyToLabel(settings.keyBindings.moveLeft)} / ${keyToLabel(settings.keyBindings.moveRight)} / ${keyToLabel(settings.keyBindings.shoot)} | Backend: ${state.backendOffline ? "offline" : "online"} | Enter: выбрать`, center().x, 454, {
+                size: 15,
+                color: [184, 227, 255],
+                width: 690,
+                align: "center",
+            });
+        });
+
+        // settings scene with volume and controls
+        scene("settings", () => {
+            clearRebindListener();
+            resetBindingInput();
+            state.scene = "settings";
+            state.settingsIndex = 0;
+            state.waitingForKey = null;
+            setCursor("default");
+            setSceneMusic("main");
+            addBackdrop("Настройки", "Громкость меняется ползунком, клавиши редактируются отдельно.");
+
+            const volumeText = addTextNode("", center().x, 215, { size: 24 });
+            const hintText = addTextNode("", center().x, 260, {
+                size: 18,
+                color: [171, 224, 255],
+                width: 620,
+                align: "center",
+            });
+
+            function updateSettingsText() {
+                volumeText.text = `Громкость музыки: ${Math.round(settings.musicVolume * 100)}%`;
+                hintText.text = `Управление: ${keyToLabel(settings.keyBindings.moveLeft)} / ${keyToLabel(settings.keyBindings.moveRight)} / ${keyToLabel(settings.keyBindings.shoot)}`;
+            }
+
+            updateSettingsText();
+
+            const slider = createSlider(300, 305, 360, () => settings.musicVolume, (value) => {
+                settings.musicVolume = Number(clamp01(value).toFixed(2));
+                saveSettings();
+                ensureAudio()?.setVolume(settings.musicVolume);
+                updateSettingsText();
+                slider.renderValue(settings.musicVolume);
+            });
+
+            const buttons = [
+                createMenuButton("Переназначить клавиши", 300, 336, 360, () => go("controls")),
+                createMenuButton("Выйти из аккаунта", 300, 396, 360, () => logoutAccount()),
+                createMenuButton("Назад", 350, 456, 260, () => go("menu")),
+            ];
+            const items = [slider, ...buttons];
+
+            updateSelection(items, state.settingsIndex);
+            bindMenuKeys(items, () => state.settingsIndex, (index) => {
+                state.settingsIndex = index;
+                updateSelection(items, index);
+            });
+
+            onKeyPress("left", () => {
+                if (state.settingsIndex !== 0) return;
+                settings.musicVolume = Number(Math.max(0, settings.musicVolume - 0.05).toFixed(2));
+                saveSettings();
+                ensureAudio()?.setVolume(settings.musicVolume);
+                updateSettingsText();
+                slider.renderValue(settings.musicVolume);
+            });
+            onKeyPress("right", () => {
+                if (state.settingsIndex !== 0) return;
+                settings.musicVolume = Number(Math.min(1, settings.musicVolume + 0.05).toFixed(2));
+                saveSettings();
+                ensureAudio()?.setVolume(settings.musicVolume);
+                updateSettingsText();
+                slider.renderValue(settings.musicVolume);
+            });
+            onKeyPress("escape", () => go("menu"));
+        });
+
+        // key rebinding scene
+        scene("controls", () => {
+            clearRebindListener();
+            resetBindingInput();
+            state.scene = "controls";
+            state.controlsIndex = 0;
+            state.waitingForKey = null;
+            setCursor("default");
+            setSceneMusic("main");
+            addBackdrop("Клавиши", "Выбери действие, нажми Enter, затем новую клавишу.");
+
+            const helperText = addTextNode("Enter: начать переназначение | Esc: назад", center().x, 208, {
+                size: 18,
+                color: [171, 224, 255],
+            });
+
+            const rows = ACTIONS.map((action, index) => createMenuButton("", 240, 216 + index * 56, 480, () => {
+                state.controlsIndex = index;
+                updateSelection(items, index);
+                startRebind(action.id, action.label);
+            }));
+            const backButton = createMenuButton("Назад", 350, 392, 260, () => go("settings"));
+            const items = [...rows, backButton];
+
+            function currentBindingsLabel() {
+                return `${keyToLabel(settings.keyBindings.moveLeft)} / ${keyToLabel(settings.keyBindings.moveRight)} / ${keyToLabel(settings.keyBindings.shoot)}`;
+            }
+
+            function refreshRows() {
+                ACTIONS.forEach((action, index) => {
+                    rows[index].labelNode.text = `${action.label}: ${keyToLabel(settings.keyBindings[action.id])}`;
+                });
+            }
+
+            function startRebind(actionId, actionLabel) {
+                state.waitingForKey = actionId;
+                helperText.text = `Новая клавиша для "${actionLabel}"... Esc отменяет выбор.`;
+            }
+
+            refreshRows();
+            updateSelection(items, state.controlsIndex);
+
+            setRebindListener((event) => {
+                if (!state.waitingForKey) return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (event.code === "Escape") {
+                    state.waitingForKey = null;
+                    helperText.text = "Enter: начать переназначение | Esc: назад";
+                    return;
+                }
+                const binding = eventToBinding(event);
+                if (!binding) return;
+                settings.keyBindings[state.waitingForKey] = binding;
+                saveSettings();
+                state.waitingForKey = null;
+                helperText.text = `Сохранено: ${currentBindingsLabel()}`;
+                refreshRows();
+            });
+
+            bindMenuKeys(items, () => state.controlsIndex, (index) => {
+                if (state.waitingForKey) return;
+                state.controlsIndex = index;
+                updateSelection(items, index);
+            });
+
+            onKeyPress("escape", () => {
+                if (state.waitingForKey) {
+                    state.waitingForKey = null;
+                    helperText.text = "Enter: начать переназначение | Esc: назад";
+                    return;
+                }
+                go("settings");
+            });
+        });
+
+        // act selection scene
+        scene("acts", () => {
+            clearRebindListener();
+            resetBindingInput();
+            state.scene = "acts";
+            state.actIndex = Math.max(0, state.selectedAct - 1);
+            setCursor("default");
+            setSceneMusic("main");
+            addBackdrop("Акты", "В каждом акте враги становятся опаснее. Закрытые акты открываются по очереди.");
+
+            const infoText = addTextNode("", center().x, 452, {
+                size: 18,
+                color: [171, 224, 255],
+                width: 620,
+                align: "center",
+            });
+
+            const buttons = actConfigs.map((config, index) => {
+                const isLocked = config.act > state.unlockedAct;
+                const x = index % 2 === 0 ? 220 : 490;
+                const y = 184 + Math.floor(index / 2) * 50;
+
+                return createMenuButton("", x, y, 230, async () => {
+                    if (isLocked) return;
+                    await selectAct(config.act);
+                    go("game", { act: config.act });
+                });
+            });
+
+            const backButton = createMenuButton("Назад", 650, 96, 140, () => go("menu"));
+            const items = [...buttons, backButton];
+
+            function refreshActButtons() {
+                buttons.forEach((button, index) => {
+                    const config = actConfigs[index];
+                    const isLocked = config.act > state.unlockedAct;
+                    button.labelNode.text = isLocked ? `Акт ${config.act} · закрыт` : `Акт ${config.act}`;
+                    button.box.opacity = isLocked ? 0.45 : 1;
+                });
+            }
+
+            function refreshInfo() {
+                const config = actConfigs[Math.min(actConfigs.length - 1, state.actIndex)];
+                infoText.text = `Акт ${config.act}: HP врагов ${config.enemyHealth}, скорость x${config.enemySpeedMult.toFixed(2)}, атаки уровня ${config.attackTier}.`;
+            }
+
+            refreshActButtons();
+            refreshInfo();
+            updateSelection(items, state.actIndex);
+
+            bindMenuKeys(items, () => state.actIndex, (index) => {
+                state.actIndex = index;
+                updateSelection(items, index);
+                refreshInfo();
+            });
+
+            onKeyPress("escape", () => go("menu"));
+        });
+
+        // upgrade shop scene
+        scene("upgrades", () => {
+            clearRebindListener();
+            resetBindingInput();
+            state.scene = "upgrades";
+            state.upgradeIndex = 0;
+            setCursor("default");
+            setSceneMusic("main");
+            addBackdrop("Прокачка", "Трать кредиты после прохождения актов и усиливай корабль.");
+
+            const creditsText = addTextNode("", center().x, 186, {
+                size: 24,
+                color: [255, 247, 200],
+            });
+            const helperText = addTextNode("", center().x, 444, {
+                size: 18,
+                color: [171, 224, 255],
+                width: 620,
+                align: "center",
+            });
+
+            const upgradeCodes = Object.keys(UPGRADE_DEFS);
+            const buttons = upgradeCodes.map((code, index) => createMenuButton("", 180, 208 + index * 50, 600, async () => {
+                try {
+                    await buyUpgrade(code);
+                    refreshUpgradeTexts("Улучшение куплено.");
+                } catch (error) {
+                    refreshUpgradeTexts(error.message || "Не удалось купить улучшение.");
+                }
+            }));
+            const backButton = createMenuButton("Назад", 650, 96, 140, () => go("menu"));
+            const items = [...buttons, backButton];
+
+            function refreshUpgradeTexts(message = "Выбери улучшение и нажми Enter.") {
+                creditsText.text = `Кредиты: ${state.credits}`;
+                buttons.forEach((button, index) => {
+                    const code = upgradeCodes[index];
+                    const meta = UPGRADE_DEFS[code];
+                    const level = state.upgrades[code] ?? 0;
+                    const isMax = level >= meta.max;
+                    const nextCost = getUpgradeCost(code, level);
+                    button.labelNode.text = isMax
+                        ? `${meta.label}: ${level}/${meta.max} · максимум`
+                        : `${meta.label}: ${level}/${meta.max} · ${nextCost} кр.`;
+                    button.box.opacity = isMax ? 0.55 : 1;
+                });
+                helperText.text = message;
+            }
+
+            refreshUpgradeTexts();
+            updateSelection(items, state.upgradeIndex);
+
+            bindMenuKeys(items, () => state.upgradeIndex, (index) => {
+                state.upgradeIndex = index;
+                updateSelection(items, index);
+            });
+
+            onKeyPress("escape", () => go("menu"));
+        });
+
+        // leaderboard scene
+        scene("leaderboard", () => {
+            clearRebindListener();
+            resetBindingInput();
+            state.scene = "leaderboard";
+            state.leaderboardIndex = 0;
+            setCursor("default");
+            setSceneMusic("main");
+            addBackdrop("Лидерборд", "Лучшее время прохождения выбранного акта.");
+
+            const actText = addTextNode("", center().x, 186, {
+                size: 24,
+                color: [255, 247, 200],
+            });
+            const listText = addTextNode("Загрузка...", center().x, 302, {
+                size: 18,
+                color: [171, 224, 255],
+                width: 620,
+                align: "center",
+            });
+
+            async function loadBoard() {
+                actText.text = `Акт ${state.leaderboardAct}`;
+                listText.text = "Загрузка...";
+                const items = await fetchLeaderboard(state.leaderboardAct);
+                listText.text = items.length
+                    ? items.map((item, index) => `${index + 1}. ${item.player_name} · ${formatDuration(item.clear_time_ms)} · ${item.score} очков`).join("\n")
+                    : "Пока нет записей для этого акта.";
+            }
+
+            const buttons = [
+                createMenuButton("Акт -", 170, 438, 150, async () => {
+                    state.leaderboardAct = Math.max(1, state.leaderboardAct - 1);
+                    await loadBoard();
+                }),
+                createMenuButton("Обновить", 330, 438, 150, async () => {
+                    await refreshProfile();
+                    await loadBoard();
+                }),
+                createMenuButton("Акт +", 490, 438, 150, async () => {
+                    state.leaderboardAct = Math.min(10, state.leaderboardAct + 1);
+                    await loadBoard();
+                }),
+                createMenuButton("Назад", 650, 96, 140, () => go("menu")),
+            ];
+
+            updateSelection(buttons, state.leaderboardIndex);
+            bindMenuKeys(buttons, () => state.leaderboardIndex, (index) => {
+                state.leaderboardIndex = index;
+                updateSelection(buttons, index);
+            });
+
+            onKeyPress("escape", () => go("menu"));
+            loadBoard();
+        });
+
+        // exit fallback scene for browser limits
+        scene("exit", () => {
+            clearRebindListener();
+            resetBindingInput();
+            state.scene = "exit";
+            setSceneMusic("main");
+            addBackdrop("Выход", "В браузере вкладка может не закрыться без прямого разрешения.");
+            addTextNode("Попытка закрыть окно...", center().x, 234, { size: 26 });
+
+            let closed = false;
+            try {
+                window.close();
+                closed = window.closed;
+            } catch (_) {
+                closed = false;
+            }
+
+            addTextNode(
+                closed
+                    ? "Окно закрывается."
+                    : "Если браузер не разрешил закрытие,\nнажми Enter, Esc или кликни для возврата.",
+                center().x,
+                306,
+                {
+                    size: 22,
+                    color: [171, 224, 255],
+                    width: 560,
+                    align: "center",
+                }
+            );
+
+            onKeyPress("enter", () => go("menu"));
+            onKeyPress("escape", () => go("menu"));
+            onMousePress(() => go("menu"));
+        });
+
+        // win and lose result scene
+        scene("result", (payload) => {
+            clearRebindListener();
+            resetBindingInput();
+            state.scene = "result";
+            state.lastResult = payload.won ? "win" : "lose";
+            setSceneMusic("main");
+            addBackdrop(payload.won ? "Победа" : "Поражение", payload.won ? "Босс уничтожен." : "Босс оказался сильнее.");
+            addTextNode(payload.won ? `Акт ${payload.act} пройден.` : `Акт ${payload.act} не пройден.`, center().x, 232, {
+                size: 24,
+                width: 600,
+                align: "center",
+            });
+            addTextNode(payload.won ? "Победа засчитана в прогресс и таблицу лидеров." : "Все сердца потеряны. Попробуй ещё раз.", center().x, 272, {
+                size: 24,
+                width: 600,
+                align: "center",
+            });
+            addTextNode(`Очки: ${payload.score} | Время: ${formatDuration(payload.clearTimeMs ?? 0)}`, center().x, 326, { size: 22, color: [171, 224, 255] });
+            if (payload.won) {
+                addTextNode(`Награда: ${payload.creditsAwarded ?? 0} кр. | Открыт акт: ${state.unlockedAct}/10`, center().x, 362, {
+                    size: 20,
+                    color: [171, 224, 255],
+                });
+            }
+            addTextNode("Enter: сыграть снова | Esc: меню", center().x, 420, {
+                size: 20,
+                color: [171, 224, 255],
+            });
+            onKeyPress("enter", () => go("game", { act: payload.act ?? state.selectedAct }));
+            onKeyPress("escape", () => go("menu"));
+        });
+        // main gameplay scene
+        scene("game", (payload = {}) => {
+            clearRebindListener();
+            resetBindingInput();
+            state.scene = "game";
+            state.currentAct = Math.max(1, Math.min(10, payload.act ?? state.selectedAct ?? 1));
+            state.selectedAct = state.currentAct;
+            state.phase = "normal";
+            state.score = 0;
+            state.stage = 1;
+            state.stageEnemiesLeft = 0;
+            state.playerLives = getPlayerMaxLives();
+            state.bossHealth = 200;
+            state.bossMaxHealth = 200;
+            state.trashCount = 0;
+            state.bullets = 0;
+            state.enemyBullets = 0;
+            state.warning = false;
+            state.tutorialPaused = false;
+            state.boss = { x: 0, y: 0, active: false };
+            state.lastResult = "";
+            setCursor("default");
+            setSceneMusic("main");
+            saveProfileCache();
+
+            const runStartedAt = performance.now();
+            let runFinished = false;
+            const actConfig = getActConfig(state.currentAct);
+            const stageConfigs = baseStageConfigs.map((config) => ({
+                enemyRange: [
+                    config.enemyRange[0] + actConfig.enemyCountBonus,
+                    config.enemyRange[1] + actConfig.enemyCountBonus,
+                ],
+                mineChance: Math.min(0.35, config.mineChance + actConfig.mineChanceBonus),
+                enemyDelay: [
+                    Math.max(0.34, config.enemyDelay[0] * (1 - (state.currentAct - 1) * 0.03)),
+                    Math.max(0.5, config.enemyDelay[1] * (1 - (state.currentAct - 1) * 0.025)),
+                ],
+            }));
+
+            add([rect(width(), height()), pos(0, 0), color(4, 17, 26)]);
+            for (let i = 0; i < 56; i += 1) {
+                add([
+                    circle(rand(1, 3)),
+                    pos(rand(0, width()), rand(0, height())),
+                    color(255, 255, 255),
+                    opacity(rand(0.18, 0.85)),
+                ]);
+            }
+
+            const player = add([
+                sprite("player_b_m"),
+                pos(width() / 2, height() - 82),
+                anchor("center"),
+                scale(2),
+                area({
+                    scale: vec2(0.34, 0.42),
+                    offset: vec2(0, 10),
+                }),
+                color(255, 255, 255),
+                {
+                    speed: 320,
+                    shootCooldown: false,
+                    invincible: false,
+                    animTimer: 0,
+                    animFrame: 0,
+                    facing: 0,
+                },
+                "player",
+            ]);
+
+            let boss = null;
+            let hpFill = null;
+            let hpText = null;
+            let warningIcon = null;
+            let warningText = null;
+            let arenaLeftWall = null;
+            let arenaRightWall = null;
+            let arenaMinX = 0;
+            let arenaMaxX = width();
+            const tutorialController = typeof createTutorialOverlayController === "function"
+                ? createTutorialOverlayController()
+                : null;
+            let tutorialPaused = false;
+            let tutorialSeen = Object.fromEntries(
+                ["blue", "green", "red", "mine", "boss1", "boss2", "bomb"]
+                    .map((key) => [key, state.seenTutorials.includes(key)])
+            );
+            const heartUi = [];
+            const objectiveText = add([
+                text("", { size: 18, width: 420, align: "left", font: "ui" }),
+                pos(24, 24),
+                color(182, 228, 255),
+                fixed(),
+            ]);
+            const scoreText = add([
+                text("", { size: 24, font: "ui" }),
+                pos(width() - 24, 24),
+                anchor("topright"),
+                color(255, 247, 200),
+                fixed(),
+            ]);
+            const controlsText = add([
+                text("", { size: 18, width: 420, align: "left", font: "ui" }),
+                pos(24, 54),
+                color(168, 220, 255),
+                fixed(),
+            ]);
+
+            // visual feedback and tutorial helpers
+            function spawnExplosion(position, scaleValue = 1) {
+                playExplosionSound(Math.max(0.8, Math.min(1.3, scaleValue)));
+                const boom = add([
+                    sprite(explosionFrames[0]),
+                    pos(position.x, position.y),
+                    anchor("center"),
+                    scale(scaleValue),
+                    {
+                        frameIndex: 0,
+                        frameTimer: 0,
+                    },
+                    "fxExplosion",
+                ]);
+
+                boom.onUpdate(() => {
+                    boom.frameTimer += dt();
+                    if (boom.frameTimer < 0.045) return;
+                    boom.frameTimer = 0;
+                    boom.frameIndex += 1;
+                    if (boom.frameIndex >= explosionFrames.length) {
+                        destroy(boom);
+                        return;
+                    }
+                    boom.use(sprite(explosionFrames[boom.frameIndex]));
+                });
+            }
+
+            function closeTutorial() {
+                tutorialPaused = false;
+                state.tutorialPaused = false;
+                tutorialController?.close();
+            }
+
+            function retryWhileTutorialPaused(callback, delay = 0.2) {
+                if (!tutorialPaused) return false;
+                wait(delay, callback);
+                return true;
+            }
+
+            function openTutorial(key, pages, target) {
+                if (!tutorialController) return;
+                if (tutorialSeen[key] || tutorialPaused || !target || !target.exists()) return;
+                tutorialSeen[key] = true;
+                persistTutorialSeen(key);
+                tutorialPaused = true;
+                state.tutorialPaused = true;
+                tutorialController?.open(pages, target, closeTutorial);
+            }
+
+            function updateControlsHint() {
+                controlsText.text = `Клавиши: ${keyToLabel(settings.keyBindings.moveLeft)} / ${keyToLabel(settings.keyBindings.moveRight)} / ${keyToLabel(settings.keyBindings.shoot)} | Esc: меню`;
+            }
+
+            function renderLives() {
+                heartUi.forEach((node) => destroy(node));
+                heartUi.length = 0;
+                for (let i = 0; i < getPlayerMaxLives(); i += 1) {
+                    heartUi.push(add([
+                        sprite("heart"),
+                        pos(26 + i * 36, 92),
+                        scale(0.09),
+                        opacity(i < state.playerLives ? 1 : 0.2),
+                        fixed(),
+                    ]));
+                }
+            }
+
+            function updateHud() {
+                objectiveText.text = state.phase === "normal"
+                    ? `Акт ${state.currentAct} / 10 · Этап ${state.stage} / 5 | Осталось врагов: ${state.stageEnemiesLeft}`
+                    : state.phase === "warning"
+                        ? `Акт ${state.currentAct} / 10 · ТРЕВОГА: босс приближается`
+                        : state.phase === "phase2Intro"
+                            ? `Акт ${state.currentAct} / 10 · ФАЗА 2: арена перестраивается`
+                            : state.phase === "boss2"
+                                ? `Акт ${state.currentAct} / 10 · Фаза босса 2`
+                                : `Акт ${state.currentAct} / 10 · Фаза босса 1`;
+                scoreText.text = `Очки: ${state.score}`;
+                updateControlsHint();
+                renderLives();
+                if (hpFill) hpFill.width = Math.max(0, 280 * (state.bossHealth / state.bossMaxHealth));
+                if (hpText) hpText.text = `Босс: ${state.bossHealth} / ${state.bossMaxHealth} HP`;
+            }
+
+            // boss arena and hud setup
+            function createBossHud() {
+                add([
+                    rect(320, 58, { radius: 16 }),
+                    pos(width() / 2 - 160, 18),
+                    color(14, 44, 62),
+                    outline(3, rgb(255, 116, 116)),
+                    opacity(0.9),
+                    fixed(),
+                ]);
+                add([
+                    rect(280, 18, { radius: 9 }),
+                    pos(width() / 2 - 140, 48),
+                    color(47, 67, 81),
+                    fixed(),
+                ]);
+                hpFill = add([
+                    rect(280, 18, { radius: 9 }),
+                    pos(width() / 2 - 140, 48),
+                    color(255, 92, 92),
+                    fixed(),
+                ]);
+                hpText = add([
+                    text("", { size: 20 }),
+                    pos(width() / 2, 28),
+                    anchor("center"),
+                    color(255, 237, 210),
+                    fixed(),
+                ]);
+            }
+
+            function ensureArenaWalls() {
+                if (arenaLeftWall && arenaRightWall) return;
+                arenaLeftWall = add([
+                    rect(0, height()),
+                    pos(0, 0),
+                    color(120, 24, 24),
+                    opacity(0),
+                ]);
+                arenaRightWall = add([
+                    rect(0, height()),
+                    pos(width(), 0),
+                    color(120, 24, 24),
+                    opacity(0),
+                ]);
+            }
+
+            function updateArenaWalls() {
+                ensureArenaWalls();
+                arenaLeftWall.width = Math.max(0, arenaMinX);
+                arenaRightWall.width = Math.max(0, width() - arenaMaxX);
+                arenaRightWall.pos.x = arenaMaxX;
+                const visible = state.phase === "boss2" || state.phase === "phase2Intro";
+                arenaLeftWall.opacity = visible ? 0.38 : 0;
+                arenaRightWall.opacity = visible ? 0.38 : 0;
+            }
+
+            // bullets, enemies and stage spawns
+            function shootPlayerBullet(offsetX) {
+                add([
+                    rect(8, 18, { radius: 3 }),
+                    pos(player.pos.x + offsetX, player.pos.y - 32),
+                    anchor("center"),
+                    color(255, 210, 112),
+                    area({ scale: 0.72 }),
+                    { velocity: vec2(0, -760) },
+                    "playerBullet",
+                ]);
+            }
+
+            function shootPlayer() {
+                if (player.shootCooldown) return;
+                playPlayerShot();
+                getPlayerShotPattern().forEach((offset) => shootPlayerBullet(offset));
+                player.shootCooldown = true;
+                wait(getPlayerCooldown(), () => {
+                    player.shootCooldown = false;
+                });
+            }
+
+            function spawnEnemyBullet(x, y, direction, speed, tint, widthValue = 7, heightValue = 20, tag = "bossBullet") {
+                add([
+                    rect(widthValue, heightValue, { radius: 3 }),
+                    pos(x, y),
+                    anchor("center"),
+                    color(...tint),
+                    area({ scale: 0.72 }),
+                    { velocity: direction.unit().scale(speed) },
+                    tag,
+                ]);
+            }
+
+            function spawnEnemy() {
+                if (state.phase !== "normal") return;
+                const type = choose(["blue", "green", "red"]);
+                const archetype = enemyArchetypes[type];
+                const enemy = add([
+                    sprite(archetype.sprite),
+                    pos(rand(80, width() - 80), rand(95, 220)),
+                    anchor("center"),
+                    scale(1.5),
+                    area(),
+                    {
+                        hp: actConfig.enemyHealth,
+                        dir: choose([-1, 1]),
+                        speed: rand(archetype.speed[0], archetype.speed[1]) * actConfig.enemySpeedMult,
+                        moveTime: rand(archetype.moveDelay[0], archetype.moveDelay[1]),
+                        shootTime: rand(archetype.shootDelay[0], archetype.shootDelay[1]) * actConfig.enemyShootMult,
+                        shootDelayRange: archetype.shootDelay.map((value) => value * actConfig.enemyShootMult),
+                        animTimer: 0,
+                        animFrame: 0,
+                        facing: 0,
+                        type,
+                        behavior: archetype.behavior,
+                        bulletSpeed: archetype.bulletSpeed * actConfig.enemyBulletSpeedMult,
+                        bulletColor: archetype.bulletColor,
+                    },
+                    "enemy",
+                ]);
+
+                openTutorial(type, getTutorialPages(type), enemy);
+
+                return enemy;
+            }
+
+            function spawnMineDrop() {
+                if (state.phase !== "normal") return;
+                const mine = add([
+                    sprite("mine"),
+                    pos(rand(55, width() - 55), -28),
+                    anchor("center"),
+                    scale(0.9),
+                    area(),
+                    {
+                        hp: 6,
+                        blinkTimer: 0,
+                        blinkOn: false,
+                        tutorialReady: false,
+                        velocity: vec2(0, rand(95, 130)),
+                    },
+                    "stageMine",
+                ]);
+
+                mine.hitLabel = add([
+                    text("6", { size: 18 }),
+                    pos(mine.pos.x, mine.pos.y - 20),
+                    anchor("center"),
+                    color(255, 234, 202),
+                ]);
+            }
+
+            function startStage(stageIndex) {
+                state.stage = stageIndex + 1;
+                const config = stageConfigs[stageIndex];
+                state.stageEnemiesLeft = Math.min(10, Math.floor(rand(config.enemyRange[0], config.enemyRange[1] + 1)));
+                startStageSpawn(stageIndex);
+            }
+
+            function startStageSpawn(stageIndex) {
+                if (state.phase !== "normal") return;
+                if (retryWhileTutorialPaused(() => startStageSpawn(stageIndex))) return;
+                const config = stageConfigs[stageIndex];
+                if (!config || state.stageEnemiesLeft <= 0) return;
+
+                spawnEnemy();
+                state.stageEnemiesLeft -= 1;
+
+                if (Math.random() < config.mineChance) {
+                    spawnMineDrop();
+                }
+
+                if (state.stageEnemiesLeft > 0) {
+                    wait(rand(config.enemyDelay[0], config.enemyDelay[1]), () => startStageSpawn(stageIndex));
+                }
+            }
+
+            // boss flow and boss phase attacks
+            function maybeAdvanceStage() {
+                if (state.phase !== "normal") return;
+                if (state.stageEnemiesLeft > 0 || get("enemy").length > 0 || get("stageMine").length > 0) return;
+
+                if (state.stage >= stageConfigs.length) {
+                    startBossWarning();
+                    return;
+                }
+
+                wait(0.8, () => {
+                    if (state.phase === "normal" && get("enemy").length === 0 && get("stageMine").length === 0) {
+                        startStage(state.stage);
+                    }
+                });
+            }
+
+            function spawnBossBullet() {
+                if (!boss || (state.phase !== "boss" && state.phase !== "boss2")) return;
+                playBossShot();
+                spawnEnemyBullet(boss.pos.x, boss.pos.y + 26, DOWN, state.phase === "boss2" ? 420 : 340, state.phase === "boss2" ? [255, 120, 120] : [84, 198, 255]);
+            }
+
+            function bossShootLoop() {
+                if (state.phase !== "boss" || !boss) return;
+                if (retryWhileTutorialPaused(bossShootLoop)) return;
+                spawnBossBullet();
+                wait(rand(0.65, 1.05), bossShootLoop);
+            }
+
+            function bossPhaseTwoAttackLoop() {
+                if (state.phase !== "boss2" || !boss) return;
+                if (retryWhileTutorialPaused(bossPhaseTwoAttackLoop)) return;
+                const pattern = choose(["spread", "laserRain", "sweep"]);
+
+                if (pattern === "spread") {
+                    playBossShot();
+                    [-0.65, -0.32, 0, 0.32, 0.65].forEach((dx) => {
+                        spawnEnemyBullet(
+                            boss.pos.x,
+                            boss.pos.y + 28,
+                            vec2(dx, 1).unit(),
+                            360,
+                            [255, 120, 120],
+                            8,
+                            18
+                        );
+                    });
+                } else if (pattern === "laserRain") {
+                    const strikes = [rand(arenaMinX + 30, arenaMaxX - 30), rand(arenaMinX + 30, arenaMaxX - 30), rand(arenaMinX + 30, arenaMaxX - 30)];
+                    strikes.forEach((xPos) => {
+                        const marker = add([
+                            rect(14, height(), { radius: 6 }),
+                            pos(xPos - 7, 0),
+                            color(255, 72, 72),
+                            opacity(0.18),
+                            "phaseTwoMarker",
+                        ]);
+                        wait(0.55, () => {
+                            if (marker.exists()) destroy(marker);
+                            spawnEnemyBullet(xPos, -10, DOWN, 760, [255, 88, 88], 10, 42, "bossBullet");
+                        });
+                    });
+                } else {
+                    boss.speed = 330;
+                    [0, 0.18, 0.36, 0.54, 0.72].forEach((delay) => {
+                        wait(delay, () => {
+                            if (state.phase !== "boss2" || !boss) return;
+                            playBossShot();
+                            spawnEnemyBullet(boss.pos.x - 18, boss.pos.y + 26, vec2(-0.15, 1).unit(), 390, [255, 150, 90], 7, 18);
+                            spawnEnemyBullet(boss.pos.x, boss.pos.y + 26, DOWN, 430, [255, 120, 120], 7, 18);
+                            spawnEnemyBullet(boss.pos.x + 18, boss.pos.y + 26, vec2(0.15, 1).unit(), 390, [255, 150, 90], 7, 18);
+                        });
+                    });
+                    wait(1.05, () => {
+                        if (boss && boss.exists()) boss.speed = 260;
+                    });
+                }
+
+                wait(rand(0.95, 1.35), bossPhaseTwoAttackLoop);
+            }
+
+            function spawnHeartDrop() {
+                if (state.phase !== "boss" && state.phase !== "boss2") return;
+                const heartDrop = add([
+                    sprite("heart"),
+                    pos(rand(70, width() - 70), -30),
+                    anchor("center"),
+                    scale(0.08),
+                    area(),
+                    {
+                        hp: 4,
+                        velocity: vec2(0, 110),
+                    },
+                    "heartDrop",
+                ]);
+
+                heartDrop.hitLabel = add([
+                    text("4", { size: 18 }),
+                    pos(heartDrop.pos.x, heartDrop.pos.y - 24),
+                    anchor("center"),
+                    color(255, 247, 200),
+                ]);
+            }
+
+            function explodeBomb(bomb, radius = 125) {
+                if (!bomb.exists()) return;
+                const blastPos = vec2(bomb.pos.x, bomb.pos.y);
+                spawnExplosion(blastPos, 1.35);
+                add([
+                    circle(radius),
+                    pos(blastPos.x, blastPos.y),
+                    anchor("center"),
+                    outline(6, rgb(255, 160, 88)),
+                    opacity(0.8),
+                    lifespan(0.28, { fade: 0.2 }),
+                ]);
+                add([
+                    circle(radius),
+                    pos(blastPos.x, blastPos.y),
+                    anchor("center"),
+                    color(255, 146, 84),
+                    opacity(0.35),
+                    lifespan(0.22, { fade: 0.18 }),
+                ]);
+                add([
+                    circle(radius * 0.55),
+                    pos(blastPos.x, blastPos.y),
+                    anchor("center"),
+                    color(255, 220, 120),
+                    opacity(0.55),
+                    lifespan(0.18, { fade: 0.12 }),
+                ]);
+
+                if (bomb.hitLabel) destroy(bomb.hitLabel);
+                destroy(bomb);
+
+                if (boss && boss.exists() && blastPos.dist(boss.pos) <= radius + 40) {
+                    state.bossHealth = Math.max(0, state.bossHealth - (state.phase === "boss2" ? 40 : 25));
+                    boss.scale = vec2(state.phase === "boss2" || state.phase === "phase2Intro" ? 2.82 : 2.48, state.phase === "boss2" || state.phase === "phase2Intro" ? 2.82 : 2.48);
+                    wait(0.08, () => {
+                        if (boss.exists()) boss.scale = vec2(state.phase === "boss2" || state.phase === "phase2Intro" ? 2.65 : 2.35, state.phase === "boss2" || state.phase === "phase2Intro" ? 2.65 : 2.35);
+                    });
+                }
+
+                if (blastPos.dist(player.pos) <= radius) {
+                    hitPlayer(2);
+                }
+            }
+
+            function spawnBombDrop() {
+                if (state.phase !== "boss2") return;
+                const bomb = add([
+                    sprite("bomb"),
+                    pos(rand(arenaMinX + 55, arenaMaxX - 55), -30),
+                    anchor("center"),
+                    scale(0.035),
+                    area(),
+                    {
+                        hp: 6,
+                        blinkTimer: 0,
+                        blinkOn: false,
+                        velocity: vec2(0, rand(95, 135)),
+                    },
+                    "bombDrop",
+                ]);
+
+                bomb.hitLabel = add([
+                    text("6", { size: 18 }),
+                    pos(bomb.pos.x, bomb.pos.y - 18),
+                    anchor("center"),
+                    color(255, 234, 202),
+                ]);
+
+                openTutorial("bomb", getTutorialPages("bomb"), bomb);
+            }
+
+            function bombDropLoop() {
+                if (state.phase !== "boss2") return;
+                if (retryWhileTutorialPaused(bombDropLoop)) return;
+                wait(rand(3.5, 5.6), () => {
+                    if (state.phase === "boss2") {
+                        spawnBombDrop();
+                        bombDropLoop();
+                    }
+                });
+            }
+
+            function heartDropLoop() {
+                if (state.phase !== "boss" && state.phase !== "boss2") return;
+                if (retryWhileTutorialPaused(heartDropLoop)) return;
+                wait(state.phase === "boss2" ? rand(3.8, 6.2) : rand(4.5, 8), () => {
+                    if (state.phase === "boss" || state.phase === "boss2") {
+                        spawnHeartDrop();
+                        heartDropLoop();
+                    }
+                });
+            }
+
+            function startBossWarning() {
+                if (state.phase !== "normal") return;
+                state.phase = "warning";
+                state.warning = true;
+                updateHud();
+                get("enemy").forEach((item) => destroy(item));
+                get("stageMine").forEach((item) => {
+                    destroy(item.hitLabel);
+                    destroy(item);
+                });
+                get("enemyBullet").forEach((item) => destroy(item));
+                get("playerBullet").forEach((item) => destroy(item));
+                playSiren();
+
+                warningIcon = addTextNode("!", center().x, center().y - 18, {
+                    size: 120,
+                    color: [255, 84, 84],
+                });
+                warningText = addTextNode("ВНИМАНИЕ: БОСС ПРИБЛИЖАЕТСЯ", center().x, center().y + 64, {
+                    size: 24,
+                    color: [255, 215, 180],
+                });
+
+                wait(2.3, () => {
+                    if (warningIcon) destroy(warningIcon);
+                    if (warningText) destroy(warningText);
+                    state.warning = false;
+                    startBossFight();
+                });
+            }
+
+            function startBossFight() {
+                state.phase = "boss";
+                state.bossHealth = 200;
+                state.bossMaxHealth = 200;
+                arenaMinX = 0;
+                arenaMaxX = width();
+                setSceneMusic("boss");
+                boss = add([
+                    sprite("boss"),
+                    pos(width() / 2, 94),
+                    anchor("center"),
+                    scale(2.35),
+                    area(),
+                    {
+                        speed: 180,
+                        dir: 1,
+                    },
+                    "boss",
+                ]);
+                state.boss.active = true;
+                createBossHud();
+                updateHud();
+                updateArenaWalls();
+                openTutorial("boss1", getTutorialPages("boss1"), boss);
+                bossShootLoop();
+                heartDropLoop();
+            }
+
+            function startBossSecondPhase() {
+                if (!boss || state.phase !== "boss") return;
+                state.phase = "phase2Intro";
+                state.warning = true;
+                playPhaseShift();
+                state.bossHealth = 400;
+                state.bossMaxHealth = 400;
+                arenaMinX = 150;
+                arenaMaxX = width() - 150;
+                player.pos.x = center().x;
+                boss.color = rgb(255, 120, 120);
+                boss.scale = vec2(2.65, 2.65);
+                boss.speed = 260;
+                get("bossBullet").forEach((item) => destroy(item));
+                get("heartDrop").forEach((item) => {
+                    destroy(item.hitLabel);
+                    destroy(item);
+                });
+                updateArenaWalls();
+                updateHud();
+
+                warningIcon = addTextNode("II", center().x, center().y - 18, {
+                    size: 100,
+                    color: [255, 84, 84],
+                });
+                warningText = addTextNode("ВТОРАЯ ФАЗА: АРЕНА СУЖАЕТСЯ", center().x, center().y + 64, {
+                    size: 24,
+                    color: [255, 215, 180],
+                });
+                playSiren();
+                openTutorial("boss2", getTutorialPages("boss2"), boss);
+
+                wait(2.2, () => {
+                    if (warningIcon) destroy(warningIcon);
+                    if (warningText) destroy(warningText);
+                    state.warning = false;
+                    state.phase = "boss2";
+                    bossPhaseTwoAttackLoop();
+                    heartDropLoop();
+                    bombDropLoop();
+                });
+            }
+
+            // player damage and input handling
+            function finishRun(won) {
+                if (runFinished) return;
+                runFinished = true;
+
+                const clearTimeMs = Math.max(1, Math.round(performance.now() - runStartedAt));
+
+                if (!won) {
+                    go("result", {
+                        won: false,
+                        act: state.currentAct,
+                        score: state.score,
+                        clearTimeMs,
+                    });
+                    return;
+                }
+
+                submitActCompletion(state.currentAct, clearTimeMs, state.score)
+                    .then((result) => {
+                        go("result", {
+                            won: true,
+                            act: state.currentAct,
+                            score: state.score,
+                            clearTimeMs,
+                            creditsAwarded: result.credits_awarded ?? 0,
+                        });
+                    })
+                    .catch(() => {
+                        go("result", {
+                            won: true,
+                            act: state.currentAct,
+                            score: state.score,
+                            clearTimeMs,
+                            creditsAwarded: 0,
+                        });
+                    });
+            }
+
+            function hitPlayer(amount = 1) {
+                if (runFinished || player.invincible) return;
+                playPlayerHit();
+                state.playerLives -= amount;
+                player.invincible = true;
+                player.opacity = 0.4;
+                updateHud();
+                wait(0.8, () => {
+                    player.invincible = false;
+                    player.opacity = 1;
+                });
+
+                if (state.playerLives <= 0) finishRun(false);
+            }
+
+            onKeyPress("escape", () => {
+                if (tutorialPaused) {
+                    return;
+                }
+                go("menu");
+            });
+            onKeyPress("enter", () => {
+                if (tutorialPaused) {
+                    tutorialController?.confirm();
+                }
+            });
+            onKeyPress("left", () => {
+                if (tutorialPaused) tutorialController?.prev();
+            });
+            onKeyPress("right", () => {
+                if (tutorialPaused) tutorialController?.next();
+            });
+
+            // frame updates for movement and ai
+            onUpdate(() => {
+                if (tutorialPaused) return;
+                const moveLeftDown = isBindingDown(settings.keyBindings.moveLeft);
+                const moveRightDown = isBindingDown(settings.keyBindings.moveRight);
+                player.speed = isBindingDown("shift") ? 420 : 320;
+
+                if (moveLeftDown && !moveRightDown) {
+                    player.move(-player.speed, 0);
+                    player.facing = -1;
+                } else if (moveRightDown && !moveLeftDown) {
+                    player.move(player.speed, 0);
+                    player.facing = 1;
+                }
+
+                if (consumeBindingPress(settings.keyBindings.shoot)) {
+                    shootPlayer();
+                }
+
+                player.animTimer += dt();
+                if (player.animTimer >= 0.14) {
+                    player.animTimer = 0;
+                    player.animFrame += 1;
+                }
+                if (!moveLeftDown && !moveRightDown) {
+                    player.facing = 0;
+                }
+                setDirectionalFrame(player, playerFrames, player.facing, player.animFrame);
+
+                if (state.phase === "boss2" || state.phase === "phase2Intro") {
+                    if (player.pos.x < arenaMinX + 26) player.pos.x = arenaMinX + 26;
+                    if (player.pos.x > arenaMaxX - 26) player.pos.x = arenaMaxX - 26;
+                } else {
+                    if (player.pos.x < -26) player.pos.x = width() + 26;
+                    if (player.pos.x > width() + 26) player.pos.x = -26;
+                }
+
+                if (boss && (state.phase === "boss" || state.phase === "boss2" || state.phase === "phase2Intro")) {
+                    boss.move(boss.speed * boss.dir, 0);
+                    const leftBound = state.phase === "boss2" || state.phase === "phase2Intro" ? arenaMinX + 70 : 72;
+                    const rightBound = state.phase === "boss2" || state.phase === "phase2Intro" ? arenaMaxX - 70 : width() - 72;
+                    if (boss.pos.x < leftBound) {
+                        boss.pos.x = leftBound;
+                        boss.dir = 1;
+                    } else if (boss.pos.x > rightBound) {
+                        boss.pos.x = rightBound;
+                        boss.dir = -1;
+                    }
+                    state.boss = {
+                        x: Number(boss.pos.x.toFixed(1)),
+                        y: Number(boss.pos.y.toFixed(1)),
+                        active: true,
+                    };
+                }
+
+                state.player = {
+                    x: Number(player.pos.x.toFixed(1)),
+                    y: Number(player.pos.y.toFixed(1)),
+                };
+                state.trashCount = get("stageMine").length + get("heartDrop").length + get("bombDrop").length + get("enemy").length;
+                state.bullets = get("playerBullet").length;
+                state.enemyBullets = get("bossBullet").length;
+                updateArenaWalls();
+                updateHud();
+            });
+
+            onUpdate("enemy", (enemy) => {
+                if (tutorialPaused) return;
+                if (state.phase !== "normal") {
+                    destroy(enemy);
+                    return;
+                }
+
+                enemy.moveTime -= dt();
+                enemy.shootTime -= dt();
+                if (enemy.moveTime <= 0) {
+                    if (enemy.behavior === "turret") {
+                        enemy.moveTime = rand(0.95, 1.6);
+                        enemy.dir = choose([0, 0, -1, 1]);
+                    } else if (enemy.behavior === "runner") {
+                        enemy.moveTime = rand(0.25, 0.65);
+                        enemy.dir = choose([-1, -1, 1, 1, 0]);
+                    } else {
+                        enemy.moveTime = rand(0.4, 1);
+                        enemy.dir = choose([-1, 0, 1]);
+                    }
+                }
+                if (enemy.shootTime <= 0) {
+                    if (enemy.behavior === "turret") {
+                        enemy.shootTime = rand(enemy.shootDelayRange[0], enemy.shootDelayRange[1]);
+                        playEnemyShot();
+                        const spreadShots = actConfig.attackTier >= 3 ? [-0.22, -0.08, 0.08, 0.22] : [-0.08, 0.08];
+                        spreadShots.forEach((dx) => {
+                            spawnEnemyBullet(enemy.pos.x + dx * 120, enemy.pos.y + 22, vec2(dx, 1).unit(), enemy.bulletSpeed, enemy.bulletColor, 7, 16, "enemyBullet");
+                        });
+                    } else if (enemy.behavior === "runner") {
+                        enemy.shootTime = rand(enemy.shootDelayRange[0], enemy.shootDelayRange[1]);
+                        playEnemyShot();
+                        if (actConfig.attackTier >= 2) {
+                            spawnEnemyBullet(enemy.pos.x - 6, enemy.pos.y + 22, vec2(-0.12, 1).unit(), enemy.bulletSpeed, enemy.bulletColor, 6, 14, "enemyBullet");
+                            spawnEnemyBullet(enemy.pos.x + 6, enemy.pos.y + 22, vec2(0.12, 1).unit(), enemy.bulletSpeed, enemy.bulletColor, 6, 14, "enemyBullet");
+                        } else {
+                            spawnEnemyBullet(enemy.pos.x, enemy.pos.y + 22, DOWN, enemy.bulletSpeed, enemy.bulletColor, 6, 14, "enemyBullet");
+                        }
+                    } else {
+                        enemy.shootTime = rand(enemy.shootDelayRange[0], enemy.shootDelayRange[1]);
+                        playEnemyShot();
+                        if (actConfig.attackTier >= 2) {
+                            spawnEnemyBullet(enemy.pos.x - 10, enemy.pos.y + 22, vec2(-0.14, 1).unit(), enemy.bulletSpeed, enemy.bulletColor, 7, 16, "enemyBullet");
+                            spawnEnemyBullet(enemy.pos.x, enemy.pos.y + 22, DOWN, enemy.bulletSpeed, enemy.bulletColor, 7, 16, "enemyBullet");
+                            spawnEnemyBullet(enemy.pos.x + 10, enemy.pos.y + 22, vec2(0.14, 1).unit(), enemy.bulletSpeed, enemy.bulletColor, 7, 16, "enemyBullet");
+                        } else {
+                            spawnEnemyBullet(enemy.pos.x, enemy.pos.y + 22, DOWN, enemy.bulletSpeed, enemy.bulletColor, 7, 16, "enemyBullet");
+                        }
+                    }
+                }
+
+                enemy.move(enemy.dir * enemy.speed, 0);
+                if (enemy.pos.x < 48) {
+                    enemy.pos.x = 48;
+                    enemy.dir = 1;
+                }
+                if (enemy.pos.x > width() - 48) {
+                    enemy.pos.x = width() - 48;
+                    enemy.dir = -1;
+                }
+
+                enemy.animTimer += dt();
+                if (enemy.animTimer >= 0.16) {
+                    enemy.animTimer = 0;
+                    enemy.animFrame += 1;
+                }
+                setDirectionalFrame(enemy, enemyFrames[enemy.type], enemy.dir, enemy.animFrame);
+            });
+
+            //projectile
+            onUpdate("playerBullet", (bullet) => {
+                if (tutorialPaused) return;
+                bullet.move(bullet.velocity);
+                if (bullet.pos.y < -40) destroy(bullet);
+            });
+
+            onUpdate("enemyBullet", (bullet) => {
+                if (tutorialPaused) return;
+                bullet.move(bullet.velocity);
+                if (bullet.pos.y > height() + 40) destroy(bullet);
+            });
+
+            onUpdate("bossBullet", (bullet) => {
+                if (tutorialPaused) return;
+                bullet.move(bullet.velocity);
+                if (bullet.pos.y > height() + 40 || bullet.pos.x < -40 || bullet.pos.x > width() + 40) destroy(bullet);
+            });
+
+            onUpdate("phaseTwoMarker", (marker) => {
+                if (state.phase !== "boss2") destroy(marker);
+            });
+
+            onUpdate("heartDrop", (heartDrop) => {
+                if (tutorialPaused) return;
+                heartDrop.move(heartDrop.velocity);
+                if (heartDrop.pos.y > height() + 40) {
+                    destroy(heartDrop.hitLabel);
+                    destroy(heartDrop);
+                    return;
+                }
+                heartDrop.hitLabel.pos = vec2(heartDrop.pos.x, heartDrop.pos.y - 24);
+                heartDrop.hitLabel.text = String(Math.max(0, heartDrop.hp));
+            });
+
+            onUpdate("bombDrop", (bomb) => {
+                if (tutorialPaused) return;
+                bomb.move(bomb.velocity);
+                const distanceToGround = height() - bomb.pos.y;
+                if (distanceToGround < 160) {
+                    bomb.blinkTimer += dt();
+                    const blinkInterval = distanceToGround < 90 ? 0.06 : 0.12;
+                    if (bomb.blinkTimer >= blinkInterval) {
+                        bomb.blinkTimer = 0;
+                        bomb.blinkOn = !bomb.blinkOn;
+                        bomb.opacity = bomb.blinkOn ? 0.35 : 1;
+                        bomb.hitLabel.color = bomb.blinkOn ? rgb(255, 120, 120) : rgb(255, 234, 202);
+                        if (bomb.blinkOn) playBombTick();
+                    }
+                } else {
+                    bomb.opacity = 1;
+                    bomb.hitLabel.color = rgb(255, 234, 202);
+                }
+
+                if (bomb.pos.y > height() - 36) {
+                    explodeBomb(bomb);
+                    return;
+                }
+                bomb.angle += 80 * dt();
+                bomb.hitLabel.pos = vec2(bomb.pos.x, bomb.pos.y - 18);
+                bomb.hitLabel.text = String(Math.max(0, bomb.hp));
+            });
+
+            onUpdate("stageMine", (mine) => {
+                if (tutorialPaused) return;
+                mine.move(mine.velocity);
+                if (!mine.tutorialReady && mine.pos.y >= 64) {
+                    mine.tutorialReady = true;
+                    openTutorial("mine", getTutorialPages("mine"), mine);
+                }
+                const distanceToGround = height() - mine.pos.y;
+                if (distanceToGround < 150) {
+                    mine.blinkTimer += dt();
+                    if (mine.blinkTimer >= 0.12) {
+                        mine.blinkTimer = 0;
+                        mine.blinkOn = !mine.blinkOn;
+                        mine.opacity = mine.blinkOn ? 0.4 : 1;
+                    }
+                } else {
+                    mine.opacity = 1;
+                }
+
+                if (mine.pos.y > height() - 34) {
+                    spawnExplosion(mine.pos, 1);
+                    if (mine.hitLabel) destroy(mine.hitLabel);
+                    if (mine.pos.dist(player.pos) <= 125) hitPlayer(2);
+                    destroy(mine);
+                    maybeAdvanceStage();
+                    return;
+                }
+
+                mine.angle += 60 * dt();
+                mine.hitLabel.pos = vec2(mine.pos.x, mine.pos.y - 20);
+                mine.hitLabel.text = String(Math.max(0, mine.hp));
+            });
+
+            //collisionrule
+            onCollide("playerBullet", "enemy", (bullet, enemy) => {
+                destroy(bullet);
+                enemy.hp -= getPlayerDamage();
+                if (enemy.hp <= 0) {
+                    spawnExplosion(enemy.pos, 1.1);
+                    destroy(enemy);
+                    state.score += 10;
+                    maybeAdvanceStage();
+                }
+            });
+
+            onCollide("playerBullet", "stageMine", (bullet, mine) => {
+                destroy(bullet);
+                mine.hp -= 1;
+                mine.scale = vec2(0.82, 0.82);
+                wait(0.05, () => {
+                    if (mine.exists()) mine.scale = vec2(0.9, 0.9);
+                });
+                if (mine.hp <= 0) {
+                    spawnExplosion(mine.pos, 1);
+                    if (mine.hitLabel) destroy(mine.hitLabel);
+                    if (mine.pos.dist(player.pos) <= 125) hitPlayer(2);
+                    destroy(mine);
+                    maybeAdvanceStage();
+                }
+            });
+
+            onCollide("playerBullet", "boss", (bullet, bossSprite) => {
+                destroy(bullet);
+                if (state.phase !== "boss" && state.phase !== "boss2") return;
+                state.bossHealth = Math.max(0, state.bossHealth - getPlayerDamage());
+                bossSprite.scale = vec2(2.42, 2.42);
+                wait(0.06, () => {
+                    if (bossSprite.exists()) bossSprite.scale = vec2(state.phase === "boss2" || state.phase === "phase2Intro" ? 2.65 : 2.35, state.phase === "boss2" || state.phase === "phase2Intro" ? 2.65 : 2.35);
+                });
+                if (state.bossHealth <= 0) {
+                    if (state.phase === "boss") {
+                        startBossSecondPhase();
+                    } else {
+                        finishRun(true);
+                    }
+                }
+            });
+
+            onCollide("bossBullet", "player", (bullet) => {
+                destroy(bullet);
+                hitPlayer();
+            });
+
+            onCollide("enemyBullet", "player", (bullet) => {
+                destroy(bullet);
+                hitPlayer(1);
+            });
+
+            onCollide("playerBullet", "heartDrop", (bullet, heartDrop) => {
+                destroy(bullet);
+                heartDrop.hp -= 1;
+                heartDrop.scale = vec2(0.074, 0.074);
+                wait(0.05, () => {
+                    if (heartDrop.exists()) heartDrop.scale = vec2(0.08, 0.08);
+                });
+                if (heartDrop.hp <= 0) {
+                    destroy(heartDrop.hitLabel);
+                    destroy(heartDrop);
+                    if (state.playerLives < getPlayerMaxLives()) {
+                        state.playerLives += 1;
+                        playHeal();
+                    }
+                }
+            });
+
+            onCollide("playerBullet", "bombDrop", (bullet, bomb) => {
+                destroy(bullet);
+                bomb.hp -= 1;
+                bomb.scale = vec2(0.03, 0.03);
+                wait(0.05, () => {
+                    if (bomb.exists()) bomb.scale = vec2(0.035, 0.035);
+                });
+                if (bomb.hp <= 0) {
+                    explodeBomb(bomb);
+                }
+            });
+
+            startStage(0);
+            updateHud();
+        });
+
+        onMousePress(() => activateAudio());
+        onKeyPress(() => activateAudio());
+
+        onLoad(() => {
+            saveSettings();
+            if (cachedProfile?.token) {
+                refreshProfile()
+                    .then(() => {
+                        if (state.profileReady && !state.backendOffline) {
+                            go("menu");
+                            return;
+                        }
+                        go("auth");
+                    })
+                    .catch(() => go("auth"));
+                return;
+            }
+            go("auth");
+        });
+
+        //tutlogic
+        // tutorial text content
+        function getTutorialPages(key) {
+            const pages = {
+                blue: [
+                    {
+                        title: "Новый враг: синий",
+                        body: "Этот враг любит остановиться и выпустить очередь. Если стоять прямо перед ним, легко поймать несколько пуль подряд.",
+                    },
+                    {
+                        title: "Как с ним драться",
+                        body: "Подожди залп и сразу смещайся в сторону. Пока он не двигается, его удобно быстро добить.",
+                    },
+                ],
+                green: [
+                    {
+                        title: "Новый враг: зелёный",
+                        body: "Зелёный враг самый шустрый. Он часто дёргается из стороны в сторону и мешает спокойно целиться.",
+                    },
+                    {
+                        title: "Как с ним драться",
+                        body: "Проще всего стрелять в момент разворота. В эту секунду он предсказуем и по нему легче попасть.",
+                    },
+                ],
+                red: [
+                    {
+                        title: "Новый враг: красный",
+                        body: "Красный враг без явной слабости. Он и двигается нормально, и стреляет без больших пауз.",
+                    },
+                    {
+                        title: "Как с ним драться",
+                        body: "Не стой с ним на одной линии слишком долго. Лучше держать дистанцию и расстреливать его короткими атаками.",
+                    },
+                ],
+                mine: [
+                    {
+                        title: "Опасность: мина",
+                        body: "Это не враг, а опасная мина. Она взорвётся, если долетит до низа или если ты сам её разрушишь.",
+                    },
+                    {
+                        title: "Урон мины",
+                        body: "Взрыв мины бьёт только игрока и снимает сразу 2 сердца. Лучше уничтожать её заранее, пока она далеко.",
+                    },
+                    {
+                        title: "Как читать подсказку",
+                        body: "Подсвеченный объект показывает, о чём идёт речь. Пока не дойдёшь до последней страницы, игра стоит на паузе.",
+                    },
+                ],
+                boss1: [
+                    {
+                        title: "Босс: фаза 1",
+                        body: "После обычных этапов начинается бой с боссом. В первой фазе места ещё много, но атаки уже опасные.",
+                    },
+                    {
+                        title: "На что смотреть",
+                        body: "Смотри на полоску HP босса сверху. Иногда будут падать сердечки: разбей такое четырьмя выстрелами, чтобы вернуть 1 жизнь.",
+                    },
+                ],
+                boss2: [
+                    {
+                        title: "Босс: фаза 2",
+                        body: "После первой победы бой не закончится. Босс вернётся сильнее, с большим запасом здоровья и новыми атаками.",
+                    },
+                    {
+                        title: "Сужение арены",
+                        body: "Арена станет уже. Перелетать через край больше нельзя, поэтому каждое движение нужно выбирать аккуратнее.",
+                    },
+                    {
+                        title: "Новые угрозы",
+                        body: "Сверху начнут падать бомбы. Их можно использовать против босса, но рядом с игроком они так же опасны.",
+                    },
+                ],
+                bomb: [
+                    {
+                        title: "Бомба второй фазы",
+                        body: "Эта бомба крепкая: нужно 6 попаданий. Если она мигает у нижнего края, значит скоро рванёт.",
+                    },
+                    {
+                        title: "Радиус взрыва",
+                        body: "Во время взрыва видно круг урона. Если окажешься внутри, потеряешь 2 сердца.",
+                    },
+                    {
+                        title: "Используй против босса",
+                        body: "Попробуй подорвать бомбу рядом с боссом, но сам держись подальше. Это удобный способ нанести лишний урон.",
+                    },
+                ],
+            };
+            return pages[key] ?? [{ title: "Подсказка", body: "На поле появился новый объект." }];
+        }
+
+        // modal tutorial overlay with paging
+        function createTutorialOverlayController() {
+            let nodes = [];
+            let pages = [];
+            let pageIndex = 0;
+            let onFinish = null;
+            let titleNode = null;
+            let bodyNode = null;
+            let pageNode = null;
+            let prevButton = null;
+            let nextButton = null;
+            let okButton = null;
+
+            function clearNodes() {
+                nodes.forEach((node) => {
+                    if (node && typeof node.exists === "function" && node.exists()) destroy(node);
+                });
+                nodes = [];
+            }
+
+            function pushNode(node) {
+                nodes.push(node);
+                return node;
+            }
+
+            function scaleAxis(scaleValue, axis) {
+                if (typeof scaleValue === "number") return scaleValue;
+                if (scaleValue && typeof scaleValue[axis] === "number") return scaleValue[axis];
+                return 1;
+            }
+
+            function getHighlightBounds(target) {
+                const widthValue = (target.width ?? 72) * scaleAxis(target.scale, "x");
+                const heightValue = (target.height ?? 72) * scaleAxis(target.scale, "y");
+                return {
+                    left: clamp(target.pos.x - widthValue / 2 - 24, 0, width()),
+                    top: clamp(target.pos.y - heightValue / 2 - 24, 0, height()),
+                    right: clamp(target.pos.x + widthValue / 2 + 24, 0, width()),
+                    bottom: clamp(target.pos.y + heightValue / 2 + 24, 0, height()),
+                };
+            }
+
+            function updatePage() {
+                if (!pages.length) return;
+                const page = pages[pageIndex];
+                titleNode.text = page.title;
+                bodyNode.text = page.body;
+                pageNode.text = `Страница ${pageIndex + 1} / ${pages.length}`;
+                const prevOpacity = pageIndex === 0 ? 0.35 : 1;
+                const nextOpacity = pageIndex === pages.length - 1 ? 0.35 : 1;
+                const okOpacity = pageIndex === pages.length - 1 ? 1 : 0.35;
+                prevButton.box.opacity = prevOpacity;
+                prevButton.labelNode.opacity = prevOpacity;
+                nextButton.box.opacity = nextOpacity;
+                nextButton.labelNode.opacity = nextOpacity;
+                okButton.box.opacity = okOpacity;
+                okButton.labelNode.opacity = okOpacity;
+            }
+
+            return {
+                open(nextPages, target, finishCallback) {
+                    this.close();
+                    pages = nextPages;
+                    pageIndex = 0;
+                    onFinish = finishCallback;
+
+                    const bounds = getHighlightBounds(target);
+                    pushNode(add([rect(width(), bounds.top), pos(0, 0), color(0, 0, 0), opacity(0.72), fixed()]));
+                    pushNode(add([rect(bounds.left, bounds.bottom - bounds.top), pos(0, bounds.top), color(0, 0, 0), opacity(0.72), fixed()]));
+                    pushNode(add([rect(width() - bounds.right, bounds.bottom - bounds.top), pos(bounds.right, bounds.top), color(0, 0, 0), opacity(0.72), fixed()]));
+                    pushNode(add([rect(width(), height() - bounds.bottom), pos(0, bounds.bottom), color(0, 0, 0), opacity(0.72), fixed()]));
+                    pushNode(add([
+                        rect(bounds.right - bounds.left, bounds.bottom - bounds.top, { radius: 18 }),
+                        pos(bounds.left, bounds.top),
+                        color(28, 74, 102),
+                        opacity(0.12),
+                        outline(5, rgb(255, 208, 96)),
+                        fixed(),
+                    ]));
+                    pushNode(add([
+                        rect(548, 262, { radius: 28 }),
+                        pos(width() / 2 - 274, height() - 302),
+                        color(9, 28, 42),
+                        opacity(0.98),
+                        outline(4, rgb(105, 214, 255)),
+                        fixed(),
+                    ]));
+                    pushNode(add([rect(500, 1), pos(width() / 2 - 250, height() - 240), color(93, 166, 210), opacity(0.4), fixed()]));
+
+                    titleNode = pushNode(addTextNode("", width() / 2, height() - 266, {
+                        size: 28,
+                        color: [255, 247, 200],
+                    }));
+                    bodyNode = pushNode(addTextNode("", width() / 2, height() - 184, {
+                        size: 20,
+                        color: [196, 233, 255],
+                        width: 460,
+                        align: "center",
+                    }));
+                    pageNode = pushNode(addTextNode("", width() / 2, height() - 108, {
+                        size: 17,
+                        color: [171, 224, 255],
+                    }));
+
+                    prevButton = createMenuButton("Назад", width() / 2 - 236, height() - 78, 148, () => this.prev());
+                    nextButton = createMenuButton("Далее", width() / 2 - 74, height() - 78, 148, () => this.next());
+                    okButton = createMenuButton("ОК", width() / 2 + 88, height() - 78, 148, () => this.confirm());
+                    nodes.push(prevButton.box, prevButton.labelNode, nextButton.box, nextButton.labelNode, okButton.box, okButton.labelNode);
+
+                    updatePage();
+                },
+                prev() {
+                    if (!pages.length || pageIndex === 0) return;
+                    pageIndex -= 1;
+                    updatePage();
+                },
+                next() {
+                    if (!pages.length || pageIndex >= pages.length - 1) return;
+                    pageIndex += 1;
+                    updatePage();
+                },
+                confirm() {
+                    if (!pages.length) return;
+                    if (pageIndex < pages.length - 1) {
+                        this.next();
+                        return;
+                    }
+                    const finish = onFinish;
+                    this.close();
+                    finish?.();
+                },
+                close() {
+                    clearNodes();
+                    pages = [];
+                    pageIndex = 0;
+                    onFinish = null;
+                    titleNode = null;
+                    bodyNode = null;
+                    pageNode = null;
+                    prevButton = null;
+                    nextButton = null;
+                    okButton = null;
+                },
+            };
+        }
+
+    </script>
+</body>
+</html>

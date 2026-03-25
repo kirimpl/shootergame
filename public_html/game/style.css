@@ -1,0 +1,13 @@
+html,
+body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: radial-gradient(circle at top, #0d3047 0%, #071927 58%, #04111a 100%);
+}
+
+canvas {
+    display: block;
+    margin: 0 auto;
+}
